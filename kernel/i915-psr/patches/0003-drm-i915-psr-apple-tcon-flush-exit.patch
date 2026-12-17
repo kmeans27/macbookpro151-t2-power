@@ -1,0 +1,49 @@
+From: axxapy <https://gist.github.com/axxapy/827a5cc249492fa201feb4b839c56745>
+Subject: [PATCH 3/3] drm/i915/psr: full PSR exit on frontbuffer flush for Apple TCON
+
+On display ver < 20 a frontbuffer flush (DIRTYFB: fbcon, Plymouth) only forces a
+single-frame update via CURSURFLIVE without leaving PSR. The Apple Banksia TCON
+ignores it and keeps showing the captured frame, so with PSR on from boot the
+console, the Plymouth splash and the LUKS prompt stay black. Exit PSR instead; the
+existing psr.work re-activates it once the frontbuffer is idle. Page flips are
+unaffected (hardware tracking). Optional t2_apple_psr_rearm re-sends the 0x4d4
+capture trigger after each re-activation.
+---
+--- a/drivers/gpu/drm/i915/display/intel_psr.c
++++ b/drivers/gpu/drm/i915/display/intel_psr.c
+@@ -248,6 +248,11 @@
+ #define APPLE_PSR_CFG2		0x4d2
+ #define APPLE_PSR_TRIGGER	0x4d4
+ 
++static int t2_apple_psr_rearm;
++module_param_named(t2_apple_psr_rearm, t2_apple_psr_rearm, int, 0644);
++MODULE_PARM_DESC(t2_apple_psr_rearm,
++	"Apple eDP TCON: re-send the capture trigger after each PSR re-activation (default 0)");
++
+ static bool intel_psr_is_apple_tcon(struct intel_dp *intel_dp)
+ {
+ 	static const u8 apple_oui[] = { 0x00, 0x10, 0xfa };
+@@ -3633,6 +3638,8 @@
+ 		goto unlock;
+ 
+ 	intel_psr_activate(intel_dp);
++	if (t2_apple_psr_rearm && intel_psr_is_apple_tcon(intel_dp))
++		drm_dp_dpcd_write_byte(&intel_dp->aux, APPLE_PSR_TRIGGER, 0x01);
+ unlock:
+ 	mutex_unlock(&intel_dp->psr.lock);
+ }
+@@ -3774,6 +3781,14 @@
+ 		intel_psr_configure_full_frame_update(intel_dp);
+ 
+ 		intel_psr_force_update(intel_dp);
++	} else if (intel_psr_is_apple_tcon(intel_dp)) {
++		/*
++		 * The Apple TCON ignores the single-frame update forced through
++		 * CURSURFLIVE and keeps showing its captured frame, so frontbuffer
++		 * rendering (fbcon, Plymouth, DIRTYFB) never reaches the panel.
++		 * Leave PSR completely; the work below re-activates it when idle.
++		 */
++		intel_psr_exit(intel_dp);
+ 	} else {
+ 		/*
+ 		 * On older platforms using PSR exit was seen causing problems

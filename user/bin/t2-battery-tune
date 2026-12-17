@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# MacBookPro15,1 T2 power tweaks: event-driven battery-only Hyprland tuning.
+# Follows power-profiles-daemon's ActiveProfile: while power-saver is active
+# (Omarchy sets that on battery), turn window/layer animations off. Restore
+# them when leaving power-saver, unless they were already off by the user.
+# Nothing here polls and no CPU frequency is touched (t2-cpu-cap owns that).
+set -u
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+MARKER="$RUNTIME_DIR/t2-battery-tune-animations"
+FLAG="$HOME/.local/state/omarchy/toggles/hypr/no-animations.lua"
+OPENCODE_CFG="$HOME/.config/opencode/cli.json"
+OPENCODE_MARKER="$RUNTIME_DIR/t2-battery-tune-opencode"
+
+animations_enabled() {
+  hyprctl -j getoption animations:enabled 2>/dev/null | jq -e '.bool == true' >/dev/null 2>&1
+}
+
+set_animations() {
+  # Hyprland 0.57 Lua configs do not accept `hyprctl keyword` (returns
+  # "unknown request"); eval runs the same config mutation live.
+  if [ "$1" = "false" ]; then
+    hyprctl eval 'hl.config({ animations = { enabled = false } })' >/dev/null 2>&1 || true
+  else
+    hyprctl eval 'hl.config({ animations = { enabled = true } })' >/dev/null 2>&1 || true
+  fi
+}
+
+apply_opencode() {
+  local profile="$1" tmp
+  [ -f "$OPENCODE_CFG" ] || return 0
+  if [ "$profile" = "power-saver" ]; then
+    if [ "$(jq -r 'if .animations == false then "false" else "true" end' "$OPENCODE_CFG" 2>/dev/null)" != "false" ]; then
+      tmp=$(mktemp "$OPENCODE_CFG.XXXXXX") || return 0
+      if jq '.animations = false' "$OPENCODE_CFG" > "$tmp" 2>/dev/null; then
+        chmod 644 "$tmp" && mv "$tmp" "$OPENCODE_CFG"
+        logger -t t2-battery-tune "power-saver: OpenCode TUI animations off"
+      else
+        rm -f "$tmp"
+      fi
+    fi
+    touch "$OPENCODE_MARKER"
+  else
+    if [ -e "$OPENCODE_MARKER" ]; then
+      if [ "$(jq -r 'if .animations == false then "false" else "true" end' "$OPENCODE_CFG" 2>/dev/null)" = "false" ]; then
+        tmp=$(mktemp "$OPENCODE_CFG.XXXXXX") || return 0
+        if jq 'del(.animations)' "$OPENCODE_CFG" > "$tmp" 2>/dev/null; then
+          chmod 644 "$tmp" && mv "$tmp" "$OPENCODE_CFG"
+          logger -t t2-battery-tune "profile=$profile: OpenCode TUI animations restored"
+        else
+          rm -f "$tmp"
+        fi
+      fi
+      rm -f "$OPENCODE_MARKER"
+    fi
+  fi
+}
+
+apply() {
+  local profile="$1"
+  if [ "$profile" = "power-saver" ]; then
+    if animations_enabled; then
+      # Do not override a user's permanent "animations off" setting; it is already off.
+      if [ ! -e "$FLAG" ]; then
+        set_animations false
+        if ! animations_enabled; then
+          touch "$MARKER"
+          logger -t t2-battery-tune "power-saver: Hyprland animations off"
+        else
+          logger -t t2-battery-tune "power-saver: could not disable Hyprland animations"
+        fi
+      fi
+    fi
+  else
+    if [ -e "$MARKER" ]; then
+      if [ ! -e "$FLAG" ]; then
+        set_animations true
+        logger -t t2-battery-tune "profile=$profile: Hyprland animations restored"
+      fi
+      rm -f "$MARKER"
+    fi
+  fi
+  apply_opencode "$profile"
+}
+
+profile_now() {
+  busctl --system get-property net.hadess.PowerProfiles \
+    /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile 2>/dev/null |
+    sed -n 's/^s "\(.*\)"$/\1/p'
+}
+
+p=$(profile_now)
+[ -n "$p" ] && apply "$p"
+
+# PPD emits PropertiesChanged with ActiveProfile on profile switches.
+dbus-monitor --system \
+  "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/net/hadess/PowerProfiles'" 2>/dev/null |
+while IFS= read -r line; do
+  case "$line" in
+    *ActiveProfile*)
+      sleep 0.2
+      p=$(profile_now)
+      [ -n "$p" ] && apply "$p"
+      ;;
+  esac
+done

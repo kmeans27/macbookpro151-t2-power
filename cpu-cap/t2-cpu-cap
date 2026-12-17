@@ -1,0 +1,49 @@
+#!/bin/bash
+# Cap CPU max frequency while power-profiles-daemon is in power-saver mode.
+# Event-driven: follows PPD D-Bus Profile changes; no periodic polling.
+# Config: /etc/t2-cpu-cap.conf  (default MAX_KHZ=1600000)
+set -u
+
+CONF=/etc/t2-cpu-cap.conf
+MAX_KHZ=1600000
+[ -r "$CONF" ] && . "$CONF"
+MAX_KHZ=${MAX_KHZ:-1600000}
+
+apply() {
+  local profile target max cur f
+  profile=$(busctl --system get-property net.hadess.PowerProfiles \
+    /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile 2>/dev/null |
+    sed -n 's/^s "\(.*\)"$/\1/p')
+  [ -n "$profile" ] || profile=$(powerprofilesctl get 2>/dev/null) || return 0
+
+  for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq; do
+    [ -w "$f" ] || continue
+    max=$(cat "${f%scaling_max_freq}cpuinfo_max_freq" 2>/dev/null)
+    [ -n "$max" ] || continue
+    if [ "$profile" = "power-saver" ]; then
+      target=$MAX_KHZ
+      if [ "$target" -gt "$max" ]; then target=$max; fi
+    else
+      target=$max
+    fi
+    cur=$(cat "$f" 2>/dev/null)
+    if [ "$cur" != "$target" ]; then
+      echo "$target" > "$f" 2>/dev/null || true
+    fi
+  done
+  logger -t t2-cpu-cap "profile=$profile cap_khz=${MAX_KHZ} policy_max=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)"
+}
+
+apply
+
+# Wait for the next PPD PropertiesChanged signal; re-apply on ActiveProfile.
+dbus-monitor --system \
+  "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/net/hadess/PowerProfiles'" 2>/dev/null |
+while IFS= read -r line; do
+  case "$line" in
+    *ActiveProfile*)
+      sleep 0.2
+      apply
+      ;;
+  esac
+done

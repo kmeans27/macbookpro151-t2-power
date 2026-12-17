@@ -1,0 +1,72 @@
+diff --git a/daemon/ble/blemanager.cpp b/daemon/ble/blemanager.cpp
+index 9d9188d..dfc5882 100644
+--- a/daemon/ble/blemanager.cpp
++++ b/daemon/ble/blemanager.cpp
+@@ -91,7 +91,21 @@ QString getConnectionStateName(BleInfo::ConnectionState state)
+ BleManager::BleManager(QObject *parent) : QObject(parent)
+ {
+     discoveryAgent = new QBluetoothDeviceDiscoveryAgent(this);
+-    discoveryAgent->setLowEnergyDiscoveryTimeout(0); // Continuous scanning
++    // Battery fix (2026-12-16): continuous BLE discovery keeps the Broadcom
++    // combo radio awake and measured about 1.1 W extra on MacBookPro15,1 when
++    // AirPods are disconnected. Scan only for a bounded window after boot,
++    // wake, or disconnect, then let the controller sleep. While AirPods are
++    // connected the AAP control link still stops the scan and carries battery
++    // and controls as before. Set T2_LIBREPODS_SCAN_MS=0 to restore the old
++    // continuous scan without rebuilding.
++    scanTimeoutTimer = new QTimer(this);
++    scanTimeoutTimer->setSingleShot(true);
++    bool ok = false;
++    int scanMs = qEnvironmentVariableIntValue("T2_LIBREPODS_SCAN_MS", &ok);
++    if (!ok) scanMs = 10000;
++    scanTimeoutTimer->setInterval(qMax(0, scanMs));
++    discoveryAgent->setLowEnergyDiscoveryTimeout(qMax(0, scanMs));
++    connect(scanTimeoutTimer, &QTimer::timeout, this, &BleManager::stopScan);
+ 
+     connect(discoveryAgent, &QBluetoothDeviceDiscoveryAgent::deviceDiscovered,
+             this, &BleManager::onDeviceDiscovered);
+@@ -112,12 +126,19 @@ BleManager::~BleManager()
+ 
+ void BleManager::startScan()
+ {
++    if (discoveryAgent->isActive()) {
++        if (scanTimeoutTimer->interval() > 0) scanTimeoutTimer->start();
++        return;
++    }
+     LOG_DEBUG("Starting BLE scan...");
+     discoveryAgent->start(QBluetoothDeviceDiscoveryAgent::LowEnergyMethod);
++    if (scanTimeoutTimer->interval() > 0) scanTimeoutTimer->start();
+ }
+ 
+ void BleManager::stopScan()
+ {
++    scanTimeoutTimer->stop();
++    if (!discoveryAgent->isActive()) return;
+     LOG_DEBUG("Stopping BLE scan...");
+     discoveryAgent->stop();
+ }
+@@ -228,10 +249,7 @@ void BleManager::onDeviceDiscovered(const QBluetoothDeviceInfo &info)
+ 
+ void BleManager::onScanFinished()
+ {
+-    if (discoveryAgent->isActive())
+-    {
+-        discoveryAgent->start(QBluetoothDeviceDiscoveryAgent::LowEnergyMethod);
+-    }
++    scanTimeoutTimer->stop();
+ }
+ 
+ void BleManager::onErrorOccurred(QBluetoothDeviceDiscoveryAgent::Error error)
+diff --git a/daemon/ble/blemanager.h b/daemon/ble/blemanager.h
+index 53a9ece..9be7e79 100644
+--- a/daemon/ble/blemanager.h
++++ b/daemon/ble/blemanager.h
+@@ -88,6 +88,7 @@ private:
+     // that start/stop/isScan would dereference. Real assignment
+     // happens in BleManager::BleManager() via parented `new`.
+     QBluetoothDeviceDiscoveryAgent *discoveryAgent = nullptr;
++    QTimer *scanTimeoutTimer = nullptr;
+ };
+ 
+ #endif // BLEMANAGER_H
+\ No newline at end of file

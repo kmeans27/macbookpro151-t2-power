@@ -1,0 +1,6 @@
+[Unit]
+Description=Check T2 module overrides (acpi_call, Thunderbolt, PSR/brightness) for the running kernel
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/linux-t2-tb-check

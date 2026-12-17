@@ -1,0 +1,16 @@
+[Unit]
+Description=Cap CPU max frequency in power-saver profile
+After=power-profiles-daemon.service
+Wants=power-profiles-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/t2-cpu-cap
+Restart=always
+RestartSec=2
+
+[Install]
+# Stay in graphical.target: power-profiles-daemon is ordered after
+# multi-user.target, so WantedBy=multi-user.target creates an ordering cycle
+# and systemd deletes this job at boot.
+WantedBy=graphical.target

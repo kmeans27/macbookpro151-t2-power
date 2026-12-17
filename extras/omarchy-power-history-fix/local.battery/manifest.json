@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "local.battery",
+  "name": "My Battery",
+  "version": "1.0.1",
+  "author": "Omarchy",
+  "description": "Low battery warning service (accurate local history fix)",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Service.qml"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.battery"
+  }
+}

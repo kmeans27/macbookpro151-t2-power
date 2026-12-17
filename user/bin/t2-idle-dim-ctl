@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# MacBookPro15,1 T2 power tweaks: dim the internal display after idle and restore on activity.
+# Dims to 50% of the current brightness (floor 3%), remembering the exact raw
+# value. Respects Omarchy's "Stay Awake" idle inhibitor marker.
+set -u
+STATE="${XDG_RUNTIME_DIR:-/tmp}/t2-idle-dim-saved"
+DEV=gmux_backlight
+STAY_AWAKE="$HOME/.local/state/omarchy/indicators/stay-awake"
+
+case "${1:-}" in
+  dim)
+    [ -e "$STAY_AWAKE" ] && exit 0
+    [ -e "$STATE" ] && exit 0
+    raw=$(brightnessctl -d "$DEV" get 2>/dev/null) || exit 0
+    max=$(cat /sys/class/backlight/$DEV/max_brightness 2>/dev/null) || exit 0
+    [[ $raw =~ ^[0-9]+$ && $max =~ ^[0-9]+$ ]] || exit 0
+    target=$((raw / 2))
+    min=$((max * 3 / 100))
+    [ "$target" -lt "$min" ] && target=$min
+    [ "$target" -ge "$raw" ] && exit 0
+    printf '%s %s\n' "$raw" "$target" > "$STATE"
+    if brightnessctl -d "$DEV" set "$target" >/dev/null 2>&1; then
+      logger -t t2-idle-dim "dim $raw -> $target ($((100 * raw / max))% -> $((100 * target / max))%)"
+    else
+      rm -f "$STATE"
+    fi
+    ;;
+  restore)
+    [ -r "$STATE" ] || exit 0
+    read -r orig dimmed < "$STATE" || { rm -f "$STATE"; exit 0; }
+    cur=$(brightnessctl -d "$DEV" get 2>/dev/null) || cur=""
+    # Only restore if the user did not manually change brightness while dimmed.
+    if [ -n "$cur" ] && [ "$cur" = "$dimmed" ]; then
+      brightnessctl -d "$DEV" set "$orig" >/dev/null 2>&1 && \
+        logger -t t2-idle-dim "restore $dimmed -> $orig"
+    fi
+    rm -f "$STATE"
+    ;;
+  *) echo "Usage: $0 dim|restore" >&2; exit 2 ;;
+esac

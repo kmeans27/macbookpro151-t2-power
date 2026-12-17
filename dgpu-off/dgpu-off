@@ -1,0 +1,133 @@
+#!/bin/sh
+# Power off the unused AMD Radeon dGPU on a MacBookPro15,1 the way macOS does:
+#   1. make sure the internal panel is really on the Intel iGPU,
+#   2. unbind any driver that somehow still owns the card,
+#   3. remove the HDMI audio function while the card is still powered,
+#   4. park the PEG0 link with the firmware's ACPI PWRD(1),
+#   5. let gmux cut the GPU power (Apple's MBWR on port 0x50),
+#   6. remove the GPU from the PCI bus so suspend never touches a dead card.
+# Safe to run at boot and after every resume. Does nothing unless the boot
+# asked for the iGPU (apple_gmux.force_igd=1) and the panel moved.
+set -u
+
+GPU=0000:01:00.0
+AUDIO=0000:01:00.1
+PEG=00:01.0
+DEV=/sys/bus/pci/devices
+IGPU=/sys/devices/pci0000:00/0000:00:02.0
+DRY=${DRY_RUN:-0}
+
+log() { printf 'dgpu-off: %s\n' "$*"; }
+run() { if [ "$DRY" = 1 ]; then log "dry-run: $*"; else "$@"; fi; }
+do_sh() { run sh -c "$1"; }
+
+# Guard 1: only the boot mode the installer sets on the kernel command line.
+tr ' ' '\n' < /proc/cmdline | grep -qx 'apple_gmux.force_igd=1' || {
+	log "force_igd is not on the cmdline; leaving the dGPU alone"
+	exit 0
+}
+
+# Guard 2: the panel must be on the Intel iGPU. If the mux flip failed we
+# leave everything as it is, so the machine keeps a working display.
+panel_on_igpu() {
+	for s in /sys/class/drm/card*-eDP-1/status; do
+		[ -e "$s" ] || continue
+		c=${s%/status}
+		card=${c%-eDP-1}
+		[ -e "$card/device" ] || continue
+		[ "$(readlink -f "$card/device" 2>/dev/null)" = "$IGPU" ] || continue
+		[ "$(cat "$s" 2>/dev/null)" = connected ] && return 0
+	done
+	return 1
+}
+
+i=0
+until panel_on_igpu; do
+	i=$((i + 1))
+	if [ "$i" -ge 100 ]; then
+		log "internal panel is not on the iGPU; leaving the dGPU alone"
+		exit 0
+	fi
+	sleep 0.1
+done
+
+command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=30 2>/dev/null || true
+
+# The firmware framebuffer lives in the dGPU's VRAM and its simpledrm device
+# survives the PCI removal as an orphan. Drop its driver while the parent still
+# exists: otherwise Omarchy's greetd DRM wait spends ~10 s on that dead card.
+for d in /sys/bus/platform/drivers/simple-framebuffer/simple-framebuffer.*; do
+	[ -e "$d" ] || continue
+	n=${d##*/}
+	do_sh "echo $n > /sys/bus/platform/drivers/simple-framebuffer/unbind" &&
+		log "unbound $n"
+done
+
+acpi_call() {
+	if [ "$DRY" = 1 ]; then
+		log "dry-run: acpi $1"
+		return 0
+	fi
+	printf '%s' "$1" > /proc/acpi/call 2>/dev/null || return 1
+	tr -d '\0' < /proc/acpi/call
+}
+
+acpi_ready() {
+	[ -e /proc/acpi/call ] && return 0
+	run modprobe acpi_call >/dev/null 2>&1 || true
+	[ -e /proc/acpi/call ]
+}
+
+peg_parked() {
+	q=$(setpci -s "$PEG" 0x248.l 2>/dev/null || true)
+	case "$q" in
+	"" | ffffffff | 00000000) return 1 ;;
+	esac
+	[ $(( 0x$q & 0x4000 )) -ne 0 ]
+}
+
+park_and_cut() {
+	acpi_ready || {
+		log "acpi_call is not available; cannot park PEG0"
+		return 1
+	}
+	log "PWRD(1): $(acpi_call '\_SB.PCI0.PEG0.GFX0.PWRD 1' || echo failed)"
+	if peg_parked; then
+		log "PEG0 link parked"
+	else
+		log "WARNING: PEG0 handshake not done; CPU package may stay at PC3"
+	fi
+	log "gmux off: $(acpi_call '\_SB.PCI0.PEG0.GFX0.MBWR 0x50 1 1' || echo failed) $(acpi_call '\_SB.PCI0.PEG0.GFX0.MBWR 0x50 1 0' || echo failed)"
+}
+
+# After resume the firmware re-powers the Radeon and un-gates PEG0, while the
+# PCI functions stay removed from Linux: then only re-park. Doing it on every
+# resume is cheap and does not depend on a register that some firmware leaves
+# reading back as all ones.
+if [ ! -e "$DEV/$GPU" ]; then
+	log "dGPU already removed; re-parking PEG0"
+	park_and_cut
+	exit 0
+fi
+
+# Normally amdgpu is blacklisted; unbind it if anything else got there first.
+if [ -e "$DEV/$GPU/driver" ]; then
+	drv=$(readlink -f "$DEV/$GPU/driver")
+	log "unbinding $(basename "$drv") from $GPU"
+	do_sh "echo $GPU > '$drv/unbind'" || {
+		log "unbind failed; leaving the dGPU alone"
+		exit 1
+	}
+fi
+
+# The HDMI audio function must go while the card is still powered; removing it
+# after power-off hangs in snd_card_free.
+if [ -e "$DEV/$AUDIO" ]; then
+	do_sh "echo 1 > '$DEV/$AUDIO/remove'" && log "removed $AUDIO"
+fi
+
+park_and_cut || true
+
+if [ -e "$DEV/$GPU" ]; then
+	do_sh "echo 1 > '$DEV/$GPU/remove'" && log "removed $GPU"
+fi

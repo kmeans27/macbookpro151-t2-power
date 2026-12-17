@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch dGPU / Thunderbolt / Wi-Fi battery fixes (cheap)
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

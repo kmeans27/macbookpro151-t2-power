@@ -1,0 +1,35 @@
+PowerTOP 2.16.1 run 2026-12-16 16:41–16:42 on AC (PPD power-saver, 1.8 GHz cap at time of run)
+Report HTML/state: /var/log/t2-powertop-20261216-164057/{powertop.html,state.txt}
+Command: sudo ./tools/powertop-audit.sh 60
+
+Summary:
+  System: 566.4 wakeup/s
+  CPU: 19.6% usage (agent/TUI + test session active)
+  GPU: 0.0 ops/s, GFX: 0.0 wakeups/s
+  Package/Core C-state percentages in the HTML all read 0.0% (PowerTOP limitation on this T2/kernel);
+  /sys/kernel/debug/pmc_core/package_cstate_show counters exist but are not normalized by the report.
+  state.txt at run time: Wi-Fi powersave on; Bluetooth Discovering: no; all four TB controllers D3cold;
+  PG0R (dGPU) 0.05 W; PSTR ~12.3 W during AC charging/active session; PPBR ~0.36 W (battery charging).
+
+Top 10 power consumers (Usage, Events/s, Category, Description):
+  0.4%   283.7  Timer    tick_nohz_handler
+  0.2%    43.9  Interrupt [7] sched(softirq)
+  4.8%     4.5  Process  [PID 3943] /usr/lib/opencode/opencode serve --service
+  0.2%    21.2  Timer    hrtimer_wakeup
+  0.1%    18.5  Timer    timerfd_tmrproc
+  0.1%    18.1  Process  [PID 1137] /usr/bin/pipewire
+  0.1%    15.4  Process  [PID 170776] herdr
+  0.0%    10.7  kWork    kcryptd_crypt [dm_crypt]
+  0.2%     8.7  Process  [PID 171130] /usr/lib/opencode/opencode
+  0.0%     9.2  kWork    rps_work [i915]
+
+Notes:
+- No new large user-level leak appeared beyond the round-2 fixes (AirPods BLE scan, muted
+  autoplay, screensaver animation, Obsidian software rendering, battery-only Hyprland animations).
+- Remaining top entries are kernel tick/scheduler, the active agent/TUI (opencode serve/TUI, herdr),
+  PipeWire, dm-crypt and i915 rps; PipeWire's 18 wakeups/s and herdr/opencode idle wakeups are
+  small CPU (~0.5-1 ms/s each).
+- PowerTOP suggestions in the HTML are mostly "disable Bluetooth" (needed for AirPods),
+  USB autosuspend for internal T2/ALS/HID/Touch Bar devices (risky for input/T2 audio instead of
+  a measured small gain — prior RL lessons say don't unload T2), cursor blink, and other
+  generic defaults; no safe additional big win was indicated.

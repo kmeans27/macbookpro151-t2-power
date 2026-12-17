@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "local.power",
+  "name": "My Power",
+  "version": "1.0.1",
+  "author": "Omarchy",
+  "description": "Battery, power profile, and system stats (accurate local history fix)",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "My Power",
+    "description": "Battery, power profile, and system stats",
+    "category": "System",
+    "allowMultiple": false
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.power"
+  }
+}

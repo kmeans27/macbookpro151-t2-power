@@ -1,0 +1,6 @@
+CPU cap benchmark 2026-12-16 (AC, PPD power-saver, openssl speed -multi 12 -seconds 4 -evp sha256)
+Throughput is aggregate kBytes/s (16384-byte blocks); power is median hwmon rail over load window.
+cap_khz  throughput_GB/s  speedup  PCPT_W  PCPC_W  core_J_per_GB  package_J_per_GB
+1800000  1.502  1.000x  18.14  16.84  11.21  12.08
+1600000  1.334  0.888x  15.55  14.21  10.65  11.66
+1500000  1.252  0.834x  14.21  12.91  10.31  11.35

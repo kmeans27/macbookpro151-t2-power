@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Cheap battery-fix watcher: dGPU, Thunderbolt power states, Wi-Fi powersave.
+# - TB runtime PM has a settle window after boot; alerts need 2 bad runs.
+# - Notifies once per broken episode.
+set -u
+ST="$HOME/.local/state/linux-t2-tb"
+mkdir -p "$ST"
+FA="$ST/watch-bad"
+
+notify() {
+  logger -t t2-watch "$1"
+  command -v notify-send >/dev/null 2>&1 && notify-send -u critical -a "T2 power" "$2" "$1"
+}
+
+if [ "${1:-}" = "--test" ]; then
+  notify "Test: this is what a broken fix looks like. Nothing is wrong." "T2 power test"
+  exit 0
+fi
+
+# Settle window: TB runtime PM and NetworkManager need time after boot.
+up=${_UP:-$(cut -d. -f1 /proc/uptime)}
+[ "$up" -lt 180 ] && exit 0
+
+bad=""
+
+# dGPU rail (PG0R) from hwmon, ~0.05 W when off, ~9 W when on.
+H=""
+for d in /sys/class/hwmon/hwmon*; do
+  if [ "$(cat "$d/name" 2>/dev/null)" = macsmc_hwmon ]; then H=$d; break; fi
+done
+read_gpu() {
+  gpu=0
+  if [ -n "$H" ]; then
+    if [ "$(cat "$H/power20_label" 2>/dev/null)" = "GPU 0 Rail (PG0R)" ]; then
+      gpu=$(cat "$H/power20_input" 2>/dev/null || echo 0)
+    else
+      for f in "$H"/power*_label; do
+        [ "$(cat "$f" 2>/dev/null)" = "GPU 0 Rail (PG0R)" ] &&
+          gpu=$(cat "${f%_label}_input" 2>/dev/null || echo 0)
+      done
+    fi
+  fi
+}
+read_gpu
+if [ "${gpu:-0}" -gt 1000000 ]; then
+  # The systemd-sleep hook re-parks PEG0 on resume; the user timer often fires
+  # in the same second and can catch the transient firmware re-power.
+  sleep 2
+  read_gpu
+  [ "${gpu:-0}" -gt 1000000 ] && bad="dgpu"
+fi
+
+# Thunderbolt: only check when a controller should be idle and off.
+# - stock kernel + patched module in updates/, or old custom *-t2-tb kernel
+krel=$(</proc/sys/kernel/osrelease)
+tb_check=0
+case "$krel" in *-t2-tb) tb_check=1 ;; esac
+[ -e "/usr/lib/modules/$krel/updates/thunderbolt.ko.zst" ] && tb_check=1
+if [ "$tb_check" = 1 ]; then
+  # A USB device on a Titan Ridge xHCI legitimately keeps its controller on.
+  tb_busy=0
+  for d in /sys/bus/usb/devices/*-*; do
+    [ -e "$d/busnum" ] || continue
+    case "$(cat "$d/busnum" 2>/dev/null)" in 3|4|5|6) tb_busy=1 ;; esac
+  done
+  if [ "$tb_busy" = 0 ]; then
+    for d in 06:00.0 07:00.0 7c:00.0 7d:00.0; do
+      if [ "$(cat "/sys/bus/pci/devices/0000:$d/power_state" 2>/dev/null)" != "D3cold" ]; then
+        bad="${bad:+$bad,}tb"
+        break
+      fi
+    done
+  fi
+fi
+
+# Wi-Fi powersave: only meaningful when the link is up.
+WIFI=""
+for w in /sys/class/net/*/wireless; do
+  [ -e "$w" ] || continue
+  WIFI=${w%/wireless}; WIFI=${WIFI##*/}
+  break
+done
+if [ -n "$WIFI" ] && [ "$(cat "/sys/class/net/$WIFI/operstate" 2>/dev/null)" = "up" ]; then
+  case "$(iw dev "$WIFI" get power_save 2>/dev/null)" in
+    *off*) bad="${bad:+$bad,}wifi" ;;
+  esac
+fi
+
+if [ -z "$bad" ]; then
+  rm -f "$FA"
+  exit 0
+fi
+
+# Persistence: dGPU alerts immediately; TB/Wi-Fi need two consecutive bad runs.
+pk=""; pn=0; pnot=0
+[ -r "$FA" ] && read -r pk pn pnot < "$FA" || true
+[ -n "${pk:-}" ] || pk="-"
+[ -n "${pn:-}" ] || pn=0
+[ -n "${pnot:-}" ] || pnot=0
+if [ "$pk" = "$bad" ]; then n=$((pn + 1)); else n=1; pnot=0; fi
+case "$bad" in *dgpu*) thr=1 ;; *) thr=2 ;; esac
+
+if [ "$n" -ge "$thr" ] && [ "$pnot" -eq 0 ]; then
+  case "$bad" in
+    *dgpu*) notify "dGPU is powered again. Run: sudo systemctl restart dgpu-off" "Battery fix broken: dGPU on" ;;
+    *tb*)   notify "Thunderbolt is not powered off while idle (battery saving inactive). If no USB-C device is attached, check: journalctl -b -k | grep thunderbolt-apple-power" "Battery fix: Thunderbolt on" ;;
+    *wifi*) notify "Wi-Fi powersave is off. Check /etc/NetworkManager/conf.d/zz-wifi-powersave.conf" "Battery fix broken: Wi-Fi" ;;
+    *)      notify "Battery fixes degraded: $bad" "Battery fix broken" ;;
+  esac
+  pnot=1
+fi
+printf '%s %s %s\n' "$bad" "$n" "$pnot" > "$FA"

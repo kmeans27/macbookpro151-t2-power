@@ -1,0 +1,14 @@
+[Unit]
+Description=Power off the unused AMD dGPU (MacBookPro15,1)
+After=systemd-modules-load.service
+Before=display-manager.service
+ConditionPathExists=/proc/cmdline
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=60
+ExecStart=/usr/local/bin/dgpu-off
+
+[Install]
+WantedBy=multi-user.target

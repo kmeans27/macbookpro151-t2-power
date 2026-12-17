@@ -1,0 +1,14 @@
+[Unit]
+Description=Dim display after idle (3 min power-saver, 5 min balanced) and tune lock timeout
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/t2-idle-dim
+ExecStopPost=%h/.local/bin/t2-idle-dim-ctl restore
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,5 @@
+#!/bin/sh
+# systemd-sleep hook: the firmware powers the Radeon back on during resume,
+# so repeat the park/power-off after waking up.
+[ "${1:-}" = post ] && /usr/local/bin/dgpu-off
+exit 0

@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch dGPU / Thunderbolt / Wi-Fi battery fixes (cheap)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/linux-t2-tb-watch

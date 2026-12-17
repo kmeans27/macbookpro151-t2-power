@@ -1,0 +1,150 @@
+#!/usr/bin/python3
+# MacBookPro15,1 T2 power tweaks: profile-aware idle dimming daemon.
+# - PPD power-saver: dim after 3 min idle, Omarchy lock/blanks at 5 min.
+# - balanced/performance: dim after 5 min idle, lock/blanks at 8 min.
+# Dimming is 50% of current brightness (via t2-idle-dim-ctl) and restores on
+# activity (swayidle resume). Omarchy shell keeps handling lock/DPMS blanking.
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+from gi.repository import Gio, GLib, GLibUnix
+
+HOME = os.path.expanduser("~")
+SHELL_CFG = os.path.join(HOME, ".config/omarchy/shell.json")
+CTL = os.path.join(HOME, ".local/bin/t2-idle-dim-ctl")
+
+def log(msg):
+    print(msg, flush=True)
+
+def log_sys(msg):
+    subprocess.run(["logger", "-t", "t2-idle-dim", msg], check=False)
+
+def profile_now(conn):
+    try:
+        reply = conn.call_sync(
+            "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles",
+            "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", ("net.hadess.PowerProfiles", "ActiveProfile")),
+            GLib.VariantType.new("(v)"), Gio.DBusCallFlags.NONE, 2000, None)
+        return reply.unpack()[0]
+    except Exception:
+        return None
+
+def update_shell_lock(lock_seconds):
+    try:
+        with open(SHELL_CFG) as f:
+            data = json.load(f)
+    except Exception:
+        return
+    idle = data.setdefault("idle", {})
+    if idle.get("lock") == lock_seconds and idle.get("screensaver") == 0:
+        return
+    idle["lock"] = lock_seconds
+    idle["screensaver"] = 0
+    mode = os.stat(SHELL_CFG).st_mode & 0o777
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(SHELL_CFG), prefix=".shell.json.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp, mode)
+        os.replace(tmp, SHELL_CFG)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return
+    log_sys(f"lock timeout set to {lock_seconds}s (screensaver 0)")
+
+class IdleDim:
+    def __init__(self, conn):
+        self.conn = conn
+        self.profile = None
+        self.sway = None
+
+    def stop_sway(self):
+        if self.sway is not None:
+            try:
+                self.sway.terminate()
+                self.sway.wait(timeout=2)
+            except Exception:
+                try:
+                    self.sway.kill()
+                except Exception:
+                    pass
+            self.sway = None
+
+    def start_sway(self, dim_seconds):
+        self.stop_sway()
+        env = os.environ.copy()
+        args = [
+            "swayidle", "-w",
+            "timeout", str(dim_seconds), f"{CTL} dim",
+            "resume", f"{CTL} restore",
+            "before-sleep", f"{CTL} restore",
+        ]
+        try:
+            self.sway = subprocess.Popen(args, env=env,
+                                         stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL)
+            log_sys(f"swayidle started (dim after {dim_seconds}s)")
+        except Exception as e:
+            log_sys(f"failed to start swayidle: {e}")
+            self.sway = None
+
+    def apply(self, profile):
+        if profile == self.profile:
+            return
+        # Restore if we were dimmed before a profile switch.
+        subprocess.run([CTL, "restore"], env=os.environ.copy(), check=False)
+        if profile == "power-saver":
+            dim_s, lock_s = 180, 300
+        else:
+            dim_s, lock_s = 300, 480
+        update_shell_lock(lock_s)
+        self.profile = profile
+        self.start_sway(dim_s)
+        log_sys(f"profile={profile} dim={dim_s}s lock={lock_s}s")
+
+def main():
+    conn = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    daemon = IdleDim(conn)
+
+    def refresh(*_args):
+        p = profile_now(conn)
+        if p:
+            daemon.apply(p)
+        return False
+
+    conn.signal_subscribe(
+        None, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+        "/net/hadess/PowerProfiles", None, Gio.DBusSignalFlags.NONE,
+        lambda *a: GLib.idle_add(refresh))
+    conn.signal_subscribe(
+        "net.hadess.PowerProfiles", "org.freedesktop.DBus.Properties",
+        "PropertiesChanged", "/net/hadess/PowerProfiles", None,
+        Gio.DBusSignalFlags.NONE, lambda *a: GLib.idle_add(refresh))
+
+    p = profile_now(conn) or "power-saver"
+    daemon.apply(p)
+    loop = GLib.MainLoop()
+
+    def quit_handler(*_):
+        daemon.stop_sway()
+        subprocess.run([CTL, "restore"], env=os.environ.copy(), check=False)
+        loop.quit()
+
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_handler)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, quit_handler)
+    try:
+        loop.run()
+    finally:
+        daemon.stop_sway()
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

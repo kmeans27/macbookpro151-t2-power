@@ -1,0 +1,13 @@
+[Unit]
+Description=Turn Hyprland + OpenCode TUI animations off in power-saver (battery) profile
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/t2-battery-tune
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

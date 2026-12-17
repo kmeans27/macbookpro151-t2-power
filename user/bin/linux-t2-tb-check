@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Daily check for kernel-version-bound T2 fixes:
+# - acpi_call (dGPU-off needs it to park PEG0)
+# - thunderbolt module override (runtime power-off, ~2 W)
+# - i915 + drm_display_helper overrides (PSR + gmux brightness fix)
+set -u
+
+notify() {
+  logger -t linux-t2-tb "$1"
+  command -v notify-send >/dev/null 2>&1 && notify-send -u normal -a "T2 kernel" "$2" "$1"
+}
+
+STATE="$HOME/.local/state/linux-t2-tb"
+mkdir -p "$STATE"
+krel=$(</proc/sys/kernel/osrelease)
+
+# Notify once per issue; clear the state file when healthy again.
+notify_once() {
+  local key=$1 issue=$2 title=$3 msg=$4
+  local seen="$STATE/notified-$key"
+  if [[ -n "$issue" ]]; then
+    if [[ "$(cat "$seen" 2>/dev/null || true)" != "$issue" ]]; then
+      notify "$msg" "$title"
+      printf '%s\n' "$issue" > "$seen"
+    fi
+  else
+    rm -f "$seen"
+  fi
+}
+
+# On T2 kernels acpi_call must exist or dgpu-off cannot park PEG0.
+if ! modinfo -k "$krel" acpi_call >/dev/null 2>&1; then
+  notify_once acpi "missing-$krel" "acpi_call missing" \
+    "acpi_call is missing for $krel; dgpu-off cannot park the dGPU. Rebuild/install acpi_call-dkms."
+else
+  notify_once acpi "" "" ""
+fi
+
+case "$krel" in
+  *-t2)
+    # Thunderbolt runtime power-off module override.
+    modpath=$(modinfo -k "$krel" -n thunderbolt 2>/dev/null || true)
+    wantsrc=$(modinfo -k "$krel" -F srcversion thunderbolt 2>/dev/null || true)
+    loaded=$(cat /sys/module/thunderbolt/srcversion 2>/dev/null || true)
+    issue=""
+    msg=""
+    if [[ "$modpath" != */updates/thunderbolt.ko.zst ]]; then
+      issue="missing-$krel"
+      msg="Thunderbolt battery fix is not built for $krel (idle ~11 W instead of ~9 W). Run: sudo ./kernel/thunderbolt-rtd3/rebuild-module.sh then reboot."
+    elif [[ -n "$wantsrc" && -n "$loaded" && "$loaded" != "$wantsrc" ]]; then
+      issue="reboot-$krel-$wantsrc"
+      msg="The rebuilt Thunderbolt module for $krel is installed but not loaded yet. Reboot to activate it."
+    fi
+    notify_once tb "$issue" "Thunderbolt battery fix needs attention" "$msg"
+
+    # Display overrides: PSR + gmux brightness restore.
+    display_issue=""
+    display_msg=""
+    for mod in drm_display_helper i915; do
+      modpath=$(modinfo -k "$krel" -n "$mod" 2>/dev/null || true)
+      wantsrc=$(modinfo -k "$krel" -F srcversion "$mod" 2>/dev/null || true)
+      loaded=$(cat "/sys/module/$mod/srcversion" 2>/dev/null || true)
+      if [[ "$modpath" != */updates/$mod.ko.zst ]]; then
+        if [[ -z "$display_issue" ]]; then
+          display_issue="missing-$krel"
+          display_msg="PSR/brightness display fix is not built for $krel (PSR + gmux brightness restore inactive). Rebuild: ./kernel/i915-psr/build-modules.sh, then sudo ./kernel/i915-psr/install-modules.sh, then reboot."
+        fi
+      elif [[ -n "$wantsrc" && -n "$loaded" && "$loaded" != "$wantsrc" && "$display_issue" != missing-* ]]; then
+        display_issue="reboot-$krel-$wantsrc"
+        display_msg="The rebuilt PSR/brightness display modules for $krel are installed but not loaded yet. Reboot to activate them."
+      fi
+    done
+    notify_once display "$display_issue" "Display battery/PSR fix needs attention" "$display_msg"
+    ;;
+esac
