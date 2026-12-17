@@ -31,7 +31,8 @@ fixes; Dec 16 runs are 60–90 s samples. Details: `docs/battery-performance.md`
 | `system/logind/40-lid-external-power-suspend.conf` | Suspend on lid close on AC too |
 | `system/limine/t2-mac.conf` | Deep S3 / IOMMU / async cmdline |
 | `cpu-cap/` | 1.6 GHz cap in `power-saver` (~5 % less energy/task) |
-| `user/` | Idle dim/lock, screensaver off, battery-only Hyprland/OpenCode animations |
+| `user/bin/t2-idle-dim*`, `user/systemd/t2-idle-dim.service` | Auto-dim 50% after 3 min (power-saver) / 5 min, lock 5/8 min, restore on activity, screensaver off |
+| `user/bin/t2-battery-tune`, `user/systemd/t2-battery-tune.service` | Battery-only Hyprland + OpenCode animations off |
 | `user/librepods/` | AirPods daemon 10 s bounded BLE scan (~1.1 W disconnected) |
 | `user/config/firefox-user.js` | Firefox autoplay/reduced-motion/VA-API |
 | `user/config/obsidian-user-flags.conf` | Obsidian Wayland/GPU flags |
