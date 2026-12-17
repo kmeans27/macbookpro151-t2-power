@@ -8,6 +8,10 @@ The patch bounds discovery to 10 s after boot, wake or disconnect.
 Source: <https://github.com/thisisgm/omarchy-pods> (or the installed Omarchy
 plugin clone at `~/.config/omarchy/plugins/io.github.thisisgm.omapods`).
 
+Quick install: `./install.sh` (or `PLUGIN=/path/to/omarchy-pods ./install.sh`).
+It applies the patch, builds with CMake/Ninja, installs `~/.local/bin/librepods`
+and restarts `librepods.service`. Manual steps:
+
 From this directory (`user/librepods/`):
 
 ```bash

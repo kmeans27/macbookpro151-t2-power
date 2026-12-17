@@ -4,16 +4,33 @@ MacBookPro15,1 (2018 15" MacBook Pro, i7-8750H, 16 GB, Radeon 555X/560X),
 Omarchy 4.6.1, stock `linux-t2` 7.3.6-arch1-5-t2, Hyprland 0.57.2.
 Battery ~84 % health, 518 cycles. All numbers below are on battery.
 
+## Baseline caveat
+
+These numbers were collected over several days, not in one controlled A/B run:
+
+- **The 13.48 W idle start already had dGPU off** (applied Dec 11, with fan
+  tweaks). dGPU-off saves ~9.5 W measured on the PG0R rail (~9.5 W on vs
+  ~0.05 W off). A rough Dec 11 pre-dGPU-off desktop note was ~17 W; there is
+  no clean stock A/B for the whole machine.
+- **The 13.8–16.9 W active baseline (Dec 15) already included** dGPU off,
+  Thunderbolt RTD3, i915 PSR/gmux, Wi-Fi powersave and the 1.8 GHz CPU cap.
+  It is a pre-Dec-16 baseline, not stock.
+- **The Dec 16 final runs are 60–90 s real-use samples** after the remaining
+  changes (1.6 GHz cap, AirPods scan bound, Firefox/Obsidian, OpenCode/Hyprland
+  animations, screensaver/idle). Workloads are not identical to the Dec 15
+  sessions, so the active-draw comparison is approximate. Component A/B
+  measurements below are the reliable deltas.
+
 ## Result
 
-| Metric | Before tweaks | After tweaks |
+| Metric | Earlier (see caveat) | Final |
 |---|---|---|
-| Active screen-on sessions | 13.8–16.9 W | 11.3–12.3 W median (12.0–14.3 W mean) |
-| Screen-on idle (21 % brightness) | 13.48 W | 8.88 W |
-| Estimated runtime at 80 % cap | 3.3–4.0 h active | 4.4–4.8 h median (3.8–4.5 h mean) |
-| Estimated runtime at 90 % cap | — | 5.0–5.4 h median (4.3–5.1 h mean) |
+| Screen-on idle (21 % brightness) | 13.48 W (dGPU already off) | 8.88 W |
+| Active on battery | 13.8–16.9 W (post-kernel-fix, Dec 15) | **11.3–12.3 W median** (12.0–14.3 W mean) |
+| Runtime @ 80 % cap | ~3.2–3.9 h at 13.8–16.9 W | **4.4–4.8 h median** (3.8–4.5 h mean) |
+| Runtime @ 90 % cap | ~3.6–4.4 h at 13.8–16.9 W | **5.0–5.4 h median** (4.3–5.1 h mean) |
 | Screen-off awake idle | — | 1–1.6 W |
-| S3 suspend | — | 0.39 W (0.53 %/h), ~1 s resume |
+| S3 suspend | — | **0.39 W** (0.53 %/h), ~1 s resume |
 
 Final on-battery runs (60–90 s, `tools/battery-bench.py`, 21 % brightness,
 `power-saver`, 1.6 GHz cap):
@@ -26,31 +43,31 @@ Final on-battery runs (60–90 s, `tools/battery-bench.py`, 21 % brightness,
   (−6.74 % ≈ 4.98 Wh) → **0.39 W**, no unexpected wakes.
   An earlier 14 h suspend before the last round of fixes drew 0.88 %/h (~0.65 W).
 
-## Idle progression
+## Idle progression (all rows after dGPU off)
 
 | Change | Median draw |
 |---|---|
-| Fresh session, no fixes | 13.48 W |
+| Start: dGPU already off, no Wi-Fi/TB/PSR/cap fixes; Chrome/agent idle | 13.48 W |
 | + Wi-Fi powersave | 12.29 W |
-| + Thunderbolt RTD3 override (dGPU already off) | 9.72 W |
-| + PSR, gmux brightness fix, CPU cap | 8.88 W |
+| + Thunderbolt RTD3 override | 9.72 W |
+| + i915 PSR, gmux brightness fix, CPU cap 1.8 GHz | 8.88 W |
 
-dGPU off is the biggest single win (~9.5 W saved; PG0R drops to ~0.05 W).
-Thunderbolt RTD3 cuts idle rails from ~6.2 W to ~2.7 W (POLR ~1.7 + PORR ~1.0).
-PSR + brightness restore saves ~0.8 W. Wi-Fi powersave saves ~1.2 W (latency
-trade-off: occasional 20–300 ms spikes on idle links).
+dGPU off: PG0R drops from ~9.5 W to ~0.05 W. Thunderbolt RTD3 cuts idle rails
+from ~6.2 W to ~2.7 W (POLR ~1.7 + PORR ~1.0). PSR + brightness restore saves
+~0.8 W. Wi-Fi powersave saves ~1.2 W (trade-off: occasional 20–300 ms latency
+spikes on idle links).
 
 ## Component measurements
 
 | Fix | Measured effect |
 |---|---|
-| dGPU off (ACPI `PWRD(1)` + gmux + PCI remove) | ~9.5 W saved; dGPU absent from PCI |
-| Thunderbolt RTD3 module override | both controllers D3cold idle; ~2 W rails saved |
+| dGPU off (ACPI `PWRD(1)` + gmux + PCI remove) | ~9.5 W on PG0R; dGPU absent from PCI |
+| Thunderbolt RTD3 module override | both controllers D3cold idle; rails ~2.7 vs ~6.2 W |
 | i915 PSR + TCON + flush-exit + gmux brightness | PSR1 active; ~0.8 W idle; brightness stays put |
-| Wi-Fi powersave (`wifi.powersave=3`) | −1.2 W idle |
-| CPU cap 1.6 GHz in `power-saver` | 5 % less energy/task, 11 % lower all-core throughput (1.6 vs 1.8 GHz) |
+| Wi-Fi powersave (`wifi.powersave=3`) | −1.2 W idle (13.48 → 12.29 W) |
+| CPU cap 1.6 GHz in `power-saver` | 5 % less energy/task, 11 % lower all-core throughput (vs 1.8 GHz) |
 | Charge limit 90 % | ~61 Wh usable vs ~54.5 Wh at 80 % (+~6.6 Wh, ~35 min) |
-| AirPods `librepods` 10 s BLE scan | ~1.1 W saved when AirPods are disconnected |
+| AirPods `librepods` 10 s BLE scan | ~1.1 W saved when AirPods are disconnected (locked A/B 3.48 vs 2.36 W) |
 | Firefox autoplay/reduced-motion `user.js` | removed hidden muted-video loop at 25–33 % of one core |
 | OpenCode `animations:false` (power-saver only) | 1.97 % vs 10.33 % steady core (~5.2× less redraw CPU) |
 | Hyprland animations off (power-saver only) | lower compositor wakeups while on battery |

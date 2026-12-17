@@ -9,39 +9,56 @@ hardware; user-space tweaks are more portable. Details:
 [`docs/battery-performance.md`](docs/battery-performance.md),
 [`docs/notes.md`](docs/notes.md), [`docs/patch-sources.md`](docs/patch-sources.md).
 
-## Measured result
+## Measured result — and what the baselines actually included
 
-| Metric | Baseline | After |
+The measurements were taken over several days, not in one controlled A/B run:
+
+| Stage | Already active | Draw |
 |---|---|---|
-| Active on battery | 13.8–16.9 W | 11.3–12.3 W median |
-| Screen-on idle (21 %) | 13.48 W | 8.88 W |
-| Runtime @ 80 % cap | 3.3–4.0 h | 4.4–4.8 h median (3.8–4.5 h mean) |
-| Runtime @ 90 % cap | — | 5.0–5.4 h median (4.3–5.1 h mean) |
-| S3 suspend | — | 0.39 W (0.53 %/h), ~1 s resume |
+| Dec 14 idle series, start | **dGPU already off** (Dec 11) + fan tweaks; Chrome/agent idle | 13.48 W |
+| + Wi-Fi powersave | above | 12.29 W |
+| + Thunderbolt RTD3 | above | 9.72 W |
+| + i915 PSR/gmux + 1.8 GHz cap | above | 8.88 W |
+| Dec 15 real-world active sessions | dGPU off, TB RTD3, PSR/gmux, Wi-Fi powersave, 1.8 GHz cap | 13.8–16.9 W |
+| Dec 16 final runs (60–90 s) | all above + 1.6 GHz cap, Firefox/AirPods/OpenCode/Obsidian/idle tweaks | **11.3–12.3 W median** (12.0–14.3 W mean) |
+| Overnight S3 (12 h 42 min) | all | **0.39 W** (0.53 %/h), ~1 s resume |
 
-Final runs: light desktop+agent **11.32 W** median (12.00 mean); mixed
-Firefox+Strata+agent **12.34 W** median (14.27 mean). Old active baseline was
-measured before the kernel/TB/PSR/CPU fixes.
+So **13.48 W is not a stock baseline**: the dGPU was already off. dGPU-off is
+a rail-measured ~9.5 W win (PG0R ~9.5 W on → ~0.05 W off); the Dec 11
+pre-dGPU-off desktop note was ~17 W, not a controlled A/B. Likewise the
+13.8–16.9 W active baseline was measured **after** the kernel/GPU/TB/Wi-Fi
+fixes, before the Dec 16 round of user-space changes. The Dec 16 final runs are
+short real-use samples, not identical workloads to the Dec 15 sessions.
+
+Runtime at the 80 % charge cap: final **4.4–4.8 h median** (3.8–4.5 h mean)
+vs ~3.2–3.9 h at the old 13.8–16.9 W draw. At 90 % cap: **5.0–5.4 h median**
+(4.3–5.1 h mean). Component-level A/B numbers are in
+[`docs/battery-performance.md`](docs/battery-performance.md).
 
 ## What is included
 
-| Directory | Fix | Effect |
+| Path | Fix | Measured / reason |
 |---|---|---|
-| `dgpu-off/` | ACPI `PWRD(1)` + gmux + PCI remove for the Radeon dGPU | ~9.5 W saved |
+| `dgpu-off/` | ACPI `PWRD(1)` + gmux + PCI remove for Radeon dGPU | ~9.5 W saved (biggest single win) |
 | `kernel/thunderbolt-rtd3/` | KAIT2EN Titan Ridge RTD3 module override | both TB controllers D3cold; ~2 W rails saved |
 | `kernel/i915-psr/` | PSR/TCON handshake + flush-exit + gmux brightness restore | ~0.8 W idle; brightness no longer resets to 80 % |
-| `system/` | Wi-Fi powersave, T2 NCM unmanage, 90 % charge ceiling, lid-on-AC suspend, cmdline extras | −1.2 W idle, stops DHCP retries, preserves charge cap |
+| `system/NetworkManager/conf.d/zz-wifi-powersave.conf` | Wi-Fi powersave (`wifi.powersave=3`) | −1.2 W idle |
+| `system/NetworkManager/conf.d/99-network-t2-ncm.conf`, `system/udev/99-network-t2-ncm.rules` | rename and unmanage T2 NCM Ethernet | stops endless DHCP retries |
+| `system/udev/99-t2-battery-limit.rules` | 90 % charge ceiling via sysfs udev rule | ~+6.6 Wh usable vs 80 % |
+| `system/logind/40-lid-external-power-suspend.conf` | suspend on lid close on AC too | overrides Omarchy's AC-lid ignore |
+| `system/limine/t2-mac.conf` | IOMMU/async/`deep` sleep cmdline drop-in | T2 suspend stability + deep S3 |
 | `cpu-cap/` | event-driven 1.6 GHz cap in `power-saver` | ~5 % less energy/task (11 % slower all-core) |
-| `user/` | idle dim (3/5 min) + lock (5/8 min), battery-only Hyprland/OpenCode animations off, screensaver off | cuts idle/pause drain |
-| `user/librepods/` | 10 s bounded BLE scan for AirPods daemon | ~1.1 W when AirPods disconnected |
-| `user/config/` | Firefox `user.js` (autoplay block, reduced motion, VA-API), Obsidian Wayland/GPU flags | removes hidden media/software-render CPU load |
-| `tools/` | `verify-battery-setup.sh` at root, bench/audit helpers, measured runs | check after updates |
-| `docs/` | performance report, gotchas, patch credits | reference |
+| `user/` | idle dim (3/5 min) + lock (5/8 min), battery-only Hyprland/OpenCode animations off, screensaver off | cuts idle/pause drain; OpenCode redraw 1.97 % vs 10.33 % core |
+| `user/librepods/` | 10 s bounded BLE scan patch + service + `install.sh` for AirPods daemon | ~1.1 W when AirPods disconnected |
+| `user/config/firefox-user.js` | Firefox autoplay/muted-loop block, reduced motion, VA-API | removes hidden media loop at 25–33 % of a core |
+| `user/config/obsidian-user-flags.conf` | Obsidian Wayland/GPU flags (drop `-disable-gpu`) | lower CPU load; GPU process on i915 |
+| `system/optional/t2fand.conf` | optional fan curve with `t2fanrd` | thermal/noise; not a drain fix |
+| `extras/omarchy-power-history-fix/` | optional Omarchy hourly battery-history UI fix | cosmetic; not a drain fix |
 
-Optional extras from the same machine: `system/optional/t2fand.conf` (fan curve
-with `t2fanrd`), `system/limine/t2-mac.conf` (IOMMU/async/`deep` sleep cmdline),
-and `extras/omarchy-power-history-fix/` (optional Omarchy UI hourly battery-history
-fix; not a drain fix).
+Tested and **not** included: Bluetooth off (−0.18 W), `no_turbo=1` (−0.09 W),
+C1/C1E disable (harmful +9.6 W), forced ASPM, and the 27-patch KAIT2EN
+wireless/BT series (−0.20 W, reverted). Details in
+[`docs/battery-performance.md`](docs/battery-performance.md).
 
 ## Install
 
@@ -65,12 +82,12 @@ Notes:
 - `dgpu-off/install.sh` and both kernel steps rebuild the boot image; one reboot
   at the end loads everything. Stock kernel modules stay as fallback if a
   patched module is missing or fails to build.
-- `dgpu-off/install.sh` currently expects MacBookPro15,1 and Omarchy's
+- `dgpu-off/install.sh` expects MacBookPro15,1 and Omarchy's
   `omarchy-boot-cmdline`/`omarchy-boot-rebuild`; check with `--check` first.
 - After installing, set battery profile to `power-saver` (and optionally AC to
   `balanced`) with `omarchy powerprofiles set ...`.
-- AirPods users: apply `user/librepods/` patch/rebuild manually
-  (`user/librepods/README.md`).
+- AirPods users: run `./user/librepods/install.sh` (applies the BLE scan patch,
+  rebuilds `librepods`, installs unit/binary), then restart `librepods.service`.
 - The 90 % charge cap is in `system/udev/99-t2-battery-limit.rules`; edit it
   there for 80/85/100.
 
